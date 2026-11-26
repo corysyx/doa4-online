@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.147 (2026-11-26)
+
+corysyx rollback research build.
+
+- SnapTest: at the first save, every committed, writable page of the snapshot's areas that the game's code has not
+  written since the session started is copied once (the base image); a load puts back from it any page the first pass
+  wrote first, which the snapshot does not hold (`DOA4_NP_SNAPTEST_BASE=off`: not). Round 49 showed both such pages
+  (0x4021B000, 0x82CE9000) committed and writable at the save, only not yet written, so they still held what they held
+  when the session started. The summary reports the image's size and how many pages it put back.
+- Round 49 (0.3.146): saving every committed, writable XEX page (`DOA4_NP_SNAPTEST_XEXDATA=all`, 2282 pages more)
+  covered 0x82CE9000 for about 0.8 ms more per save; 21 of 30 rewinds passed and 28 ended identical, against 16 and 23
+  without it. The base image covers that page and 0x4021B000 without making each save bigger.
+
 ## 0.3.146 (2026-11-25)
 
 corysyx rollback research build.

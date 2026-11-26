@@ -332,6 +332,15 @@ struct Snap {
   // (0x82000000 heap) whether written yet or not; the report of such pages now says what the heap table held at the save.
   bool xex_all = false;
   uint32_t xex_pages = 0;
+  // 0.3.147: round 49 showed both such pages committed and writable at the save, only not yet written by the game's
+  // code since the session started. Such a page holds what it held then, so at the first save every committed,
+  // writable page of the areas not yet written is copied once (the base image), and a load puts back from it any page
+  // the first pass wrote first (DOA4_NP_SNAPTEST_BASE=off: not).
+  bool base_image = true;
+  bool base_taken = false;
+  std::vector<Chunk> base_chunks;
+  std::vector<uint8_t> base_buf;
+  uint32_t base_restored = 0, base_missing = 0;  // pages put back from it at loads, and ones it did not hold
   std::vector<std::pair<uint32_t, uint32_t>> wstacks;  // [low, high) of the 82370638 workers' stacks, at the save
   bool kobj_fix = true;            // DOA4_NP_SNAPTEST_KOBJ=leave: only report the kernel objects, change nothing
   uint32_t diff_at = 1;            // DOA4_NP_SNAPTEST_DIFFAT: the boundary whose differing words are listed (1-based)
@@ -1420,6 +1429,21 @@ void Save(Snap& s, uint8_t* base, uint32_t frame, uint8_t fight_state) {
       s.saved[p] = s.seen[p] && SnapPage(p, 0, 0);
       pages += s.saved[p];
     }
+    if (s.base_image && !s.base_taken) {
+      s.base_taken = true;
+      const auto bt0 = std::chrono::steady_clock::now();
+      std::vector<unsigned char> bmap(kPages, 0);
+      for (uint32_t p = 0; p < kPages; ++p) bmap[p] = !s.seen[p] && SnapPage(p, 0, 0);
+      const size_t bb = CaptureByHeaps(base, bmap.data(), &s.base_chunks, &s.base_buf);
+      if (bb > (1024ull << 20)) {
+        Out(fmt::format("base image: {:.0f} MB is more than 1 GB: not kept", bb / 1048576.0));
+        s.base_chunks.clear();
+        std::vector<uint8_t>().swap(s.base_buf);
+      }
+      Out(fmt::format("base image: {:.1f} MB of committed, writable pages not yet written, in {} runs, {:.1f} ms "
+                      "(once; a load puts back from it any page the first pass wrote first)",
+                      bb / 1048576.0, s.base_chunks.size(), MsSince(bt0)));
+    }
     if (s.xex_all) {
       s.xex_pages = 0;
       for (uint32_t p = 0x80000000u >> kPageShift; p < (0x90000000u >> kPageShift); ++p) {
@@ -1636,7 +1660,7 @@ void EndFirstPass(Snap& s, uint8_t* base) {
     for (uint32_t p = 0; p < kPages; ++p) outside[p] = s.test[p] && !s.saved[p] && SnapPage(p, 0, 0);
     std::string runs;
     for (const Range& x : Ranges(outside.data(), kPages, 12)) runs += (runs.empty() ? "" : ", ") + RangeText(x);
-    Out(fmt::format("{} pages were first written during the first pass (not in the snapshot, not restored): {}",
+    Out(fmt::format("{} pages were first written during the first pass (not in the snapshot; put back from the base image unless DOA4_NP_SNAPTEST_BASE=off): {}",
                     s.outside, runs));
     uint32_t shown = 0;
     for (uint32_t p = 0; p < kPages && shown < 4; ++p) {
@@ -1772,6 +1796,30 @@ void Load(Snap& s, uint8_t* base) {
     skipped += c.len - done;
   }
   Lap(direct ? "copy back (runs as saved)" : "copy back");
+  // 0.3.147: the pages the first pass wrote first, from the base image (see Snap::base_image)
+  if (s.base_image && s.base_taken) {
+    uint32_t put = 0, missing = 0;
+    for (uint32_t p = 0; p < kPages; ++p) {
+      if (!s.test[p] || s.saved[p] || !SnapPage(p, 0, 0)) continue;
+      const uint32_t a = p << kPageShift;
+      auto it = std::upper_bound(s.base_chunks.begin(), s.base_chunks.end(), a,
+                                 [](uint32_t x, const Chunk& c) { return x < c.addr; });
+      if (it == s.base_chunks.begin() || a >= std::prev(it)->addr + std::prev(it)->len) {
+        ++missing;
+        continue;
+      }
+      const Chunk& c = *std::prev(it);
+      std::memcpy(base + a + HostOff(a), s.base_buf.data() + c.off + (a - c.addr), kPage);
+      ++put;
+    }
+    s.base_restored += put;
+    s.base_missing += missing;
+    if (put || missing) {
+      Out(fmt::format("base image: {} pages the first pass wrote first put back{}", put,
+                      missing ? fmt::format(", {} it did not hold", missing) : ""));
+    }
+  }
+  Lap("first-written pages");
   size_t off = 0;
   for (const Keep& k : s.keeps) {
     std::memcpy(base + k.lo, kept.data() + off, k.hi - k.lo);
@@ -2005,6 +2053,8 @@ bool SnapActive() {
     s.mask_stashes = !(stash && std::string(stash) == "hash");
     const char* wst = std::getenv("DOA4_NP_SNAPTEST_WSTACKS");
     s.mask_wstacks = !(wst && std::string(wst) == "hash");
+    const char* bi = std::getenv("DOA4_NP_SNAPTEST_BASE");
+    s.base_image = !(bi && std::string(bi) == "off");
     const char* xd = std::getenv("DOA4_NP_SNAPTEST_XEXDATA");
     s.xex_all = xd && std::string(xd) == "all";
     const char* pl = std::getenv("DOA4_NP_SNAPTEST_PAGELIST");
@@ -2402,6 +2452,7 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
     s.next_at = frame + s.cfg.every;
     if (s.tests_done == s.cfg.count) {
       Out(fmt::format("done: {} of {} tests passed", s.equal_tests, s.cfg.count));
+      if (s.base_image) Out(fmt::format("base image: {} pages put back at loads, {} it did not hold", s.base_restored, s.base_missing));
       if (s.xex_all) Out(fmt::format("XEX data: {} committed, writable pages not yet written were saved too at the last save", s.xex_pages));
       Out(fmt::format("page list: kept at {} saves, made at {} ({} with new marked pages, {} with changed heap tables; "
                       "{}), {} differed from a fresh one", s.pagelist_hits, s.pagelist_misses, s.pagelist_new_marks,
