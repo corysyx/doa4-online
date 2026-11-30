@@ -254,6 +254,11 @@ struct Snap {
   std::vector<Keep> thread_keeps;  // the PCR and thread object of each guest thread left running (round 26)
   bool threads_fix = true;         // DOA4_NP_SNAPTEST_THREADS=restore: they go back with the snapshot as before
   std::vector<Keep> noise;         // DOA4_NP_SNAPTEST_NOISE: ranges left live and out of the comparison (round 21)
+  // 0.3.148: DOA4_NP_SNAPTEST_IGNORE: ranges put back with the snapshot like the rest, only left out of the comparison.
+  // Round 52 left the D3D state cache's words live: the replay then drew with the first pass's later render state
+  // (a fighter's mesh torn into spikes on screen) and four rewinds differed from their first frame.
+  std::vector<Keep> ignore;
+  std::vector<Keep> live_keeps;    // the kept bytes a load leaves as they are (keeps without the ignored ranges)
   std::vector<uint32_t> live_new;  // found at a load: used from the next test on
   std::vector<Keep> keeps;         // this test's kept bytes: the device and the live words
   std::vector<Chunk> chunks;       // the snapshot
@@ -425,10 +430,21 @@ bool Kept(const Snap& s, uint32_t addr) {
 
 void BuildKeeps(Snap& s) {
   s.keeps.clear();
+  const auto Merge = [](std::vector<Keep> v) {
+    std::sort(v.begin(), v.end(), [](const Keep& a, const Keep& b) { return a.lo < b.lo; });
+    std::vector<Keep> m;
+    for (const Keep& k : v) {
+      if (!m.empty() && k.lo <= m.back().hi) m.back().hi = std::max(m.back().hi, k.hi);
+      else m.push_back(k);
+    }
+    return m;
+  };
   if (s.dev_end > s.dev) s.keeps.push_back(Keep{s.dev, s.dev_end});  // restore mode writes it back after the load
   for (uint32_t w : s.live) s.keeps.push_back(Keep{w, w + 4});
   for (const Keep& k : s.noise) s.keeps.push_back(k);
   for (const Keep& k : s.thread_keeps) s.keeps.push_back(k);
+  s.live_keeps = Merge(s.keeps);
+  for (const Keep& k : s.ignore) s.keeps.push_back(k);
   std::sort(s.keeps.begin(), s.keeps.end(), [](const Keep& a, const Keep& b) { return a.lo < b.lo; });
   std::vector<Keep> merged;
   for (const Keep& k : s.keeps) {
@@ -1771,7 +1787,7 @@ void Load(Snap& s, uint8_t* base) {
   const Fence fence_before = ReadFence(s, base);  // the device's counter before the restore (restore mode puts it back)
   // the kept bytes as they are now
   std::vector<uint8_t> kept;
-  for (const Keep& k : s.keeps) kept.insert(kept.end(), base + k.lo, base + k.hi);
+  for (const Keep& k : s.live_keeps) kept.insert(kept.end(), base + k.lo, base + k.hi);
   size_t restored = 0, skipped = 0;
   // 0.3.143: when the heaps' page tables are as they were at the save, the saved runs are all still committed and
   // writable, so they are copied back without asking Windows again for each one
@@ -1821,7 +1837,7 @@ void Load(Snap& s, uint8_t* base) {
   }
   Lap("first-written pages");
   size_t off = 0;
-  for (const Keep& k : s.keeps) {
+  for (const Keep& k : s.live_keeps) {
     std::memcpy(base + k.lo, kept.data() + off, k.hi - k.lo);
     off += k.hi - k.lo;
   }
@@ -2011,6 +2027,34 @@ bool SnapActive() {
       }
       np::LogLine("[doa4][RB] snaptest: left live and out of the comparison (wall clock, GPU ring):" +
                   (shown.empty() ? std::string(" nothing") : shown));
+      // 0.3.148: put back with the snapshot, left out of the comparison (round 51's store watch: the D3D state cache
+      // on the main thread, timed against the GPU, the render path under 82733CF0, and the sound thread)
+      {
+        const char* iv = std::getenv("DOA4_NP_SNAPTEST_IGNORE");
+        const std::string ispec =
+            iv && *iv ? iv : "4001C680-4001C6A0,400246D0-400246F0,401CFDE0-401CFDF0,400E6DA0-400E6DB0,400EB5C0-400EB5E0";
+        std::string ishown;
+        if (ispec != "off") {
+          size_t i2 = 0;
+          while (i2 < ispec.size()) {
+            size_t j2 = ispec.find(',', i2);
+            if (j2 == std::string::npos) j2 = ispec.size();
+            const std::string item = ispec.substr(i2, j2 - i2);
+            const size_t dash = item.find('-');
+            if (dash != std::string::npos) {
+              const uint32_t lo = uint32_t(std::strtoul(item.substr(0, dash).c_str(), nullptr, 16)) & ~3u;
+              const uint32_t hi = (uint32_t(std::strtoul(item.substr(dash + 1).c_str(), nullptr, 16)) + 3u) & ~3u;
+              if (hi > lo) {
+                s.ignore.push_back(Keep{lo, hi});
+                ishown += fmt::format(" {:08X}-{:08X}", lo, hi);
+              }
+            }
+            i2 = j2 + 1;
+          }
+        }
+        np::LogLine("[doa4][RB] snaptest: put back but out of the comparison (render and sound bookkeeping):" +
+                    (ishown.empty() ? std::string(" none") : ishown));
+      }
     }
     const char* mode = std::getenv("DOA4_NP_SNAPTEST_MODE");
     s.full = mode && std::string(mode) == "full";

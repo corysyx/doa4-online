@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.148 (2026-11-30)
+
+corysyx rollback research build.
+
+- SnapTest: ranges put back with the snapshot but left out of the comparison (`DOA4_NP_SNAPTEST_IGNORE`, `off` for
+  none). By default: the D3D state cache's words (4001C680-4001C6A0, 400246D0-400246F0), the render path's
+  (401CFDE0-401CFDF0, 400E6DA0-400E6DB0) and the sound thread's (400EB5C0-400EB5E0). Round 51's store watch: the first
+  two are written on the main thread by sub_8275D658, which caches D3D state and takes a branch timed against the
+  GPU's progress; the render path's under 82733CF0; 400EB5C8 by the sound thread. None is fight state.
+- Round 52 (0.3.147, those words left live as `DOA4_NP_SNAPTEST_NOISE`): 26 and 25 of 30 rewinds passed, but leaving
+  the render state live made four rewinds differ from their first frame, and a fighter's mesh was drawn torn into
+  spikes during the run. Put back instead, they should no longer change what the replay draws.
+
 ## 0.3.147 (2026-11-26)
 
 corysyx rollback research build.
