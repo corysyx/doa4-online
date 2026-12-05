@@ -346,7 +346,11 @@ struct Snap {
   std::vector<Chunk> base_chunks;
   std::vector<uint8_t> base_buf;
   uint32_t base_restored = 0, base_missing = 0;
-  std::vector<float> step_ms[3][kLoopSteps];  // 0.3.149: [other, first pass, second pass][main loop step]  // pages put back from it at loads, and ones it did not hold
+  std::vector<float> step_ms[3][kLoopSteps];  // 0.3.149: [other, first pass, second pass][main loop step]
+  // 0.3.150: the calls sub_824F4878 made: this frame's sums, then per kind of frame each callee's per-frame sums
+  std::vector<std::pair<uint32_t, double>> call_now;
+  std::map<uint32_t, std::vector<float>> call_ms[3];
+  uint32_t call_frames[3] = {};  // pages put back from it at loads, and ones it did not hold
   std::vector<std::pair<uint32_t, uint32_t>> wstacks;  // [low, high) of the 82370638 workers' stacks, at the save
   bool kobj_fix = true;            // DOA4_NP_SNAPTEST_KOBJ=leave: only report the kernel objects, change nothing
   uint32_t diff_at = 1;            // DOA4_NP_SNAPTEST_DIFFAT: the boundary whose differing words are listed (1-based)
@@ -2435,6 +2439,29 @@ void SnapStepTime(int step, double ms) {
   const int kind = s.phase == 1 ? 1 : s.phase == 2 ? 2 : 0;
   auto& v = s.step_ms[kind][step];
   if (v.size() < 200000) v.push_back(float(ms));
+  if (step == 4) {  // the end of sub_824F4878: this frame's calls go to its kind; a callee not called counts 0
+    ++s.call_frames[kind];
+    double callees = 0;
+    for (const auto& c : s.call_now) {
+      auto& w = s.call_ms[kind][c.first];
+      if (w.size() < 200000) w.push_back(float(c.second));
+      callees += c.second;
+    }
+    auto& self = s.call_ms[kind][0];  // 0: the function's own time, outside its calls
+    if (self.size() < 200000) self.push_back(float(std::max(0.0, ms - callees)));
+    s.call_now.clear();
+  }
+}
+
+void SnapCallTime(uint32_t fn, double ms) {
+  Snap& s = G();
+  for (auto& c : s.call_now) {
+    if (c.first == fn) {
+      c.second += ms;
+      return;
+    }
+  }
+  s.call_now.emplace_back(fn, ms);
 }
 
 SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCContext* ctx) {
@@ -2521,6 +2548,29 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
           }
           if (!line.empty())
             Out(fmt::format("main loop, {} ({} frames), median/90th ms: {}", kKind[k], s.step_ms[k][4].size(), line));
+          // 0.3.150: sub_824F4878's calls, the largest by mean per frame (frames without a call count 0)
+          if (s.call_frames[k]) {
+            struct Row { uint32_t fn; double mean, med, p90; size_t n; };
+            std::vector<Row> rows;
+            for (auto& [fn, w0] : s.call_ms[k]) {
+              std::vector<float> w = w0;
+              const size_t n = w.size();
+              w.resize(std::max<size_t>(w.size(), s.call_frames[k]), 0.0f);
+              std::sort(w.begin(), w.end());
+              double sum = 0;
+              for (float x : w) sum += x;
+              rows.push_back({fn, sum / w.size(), w[w.size() / 2], w[w.size() * 9 / 10], n});
+            }
+            std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.mean > b.mean; });
+            std::string cl;
+            for (size_t r = 0; r < rows.size() && r < 16; ++r) {
+              cl += fmt::format("{}{} {:.2f} ({:.2f}/{:.2f}, in {} frames)", r ? ", " : "",
+                                rows[r].fn ? fmt::format("{:08X}", rows[r].fn) : std::string("own"), rows[r].mean,
+                                rows[r].med, rows[r].p90, rows[r].n);
+            }
+            Out(fmt::format("  824F4878's calls, {} ({} frames), mean (median/90th) ms per frame: {}", kKind[k],
+                            s.call_frames[k], cl));
+          }
         }
       }
       if (s.base_image) Out(fmt::format("base image: {} pages put back at loads, {} it did not hold", s.base_restored, s.base_missing));

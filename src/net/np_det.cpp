@@ -87,6 +87,7 @@
 #include "np_det_internal.h"
 #include "np_det_lanes.h"
 #include "np_session.h"
+#include "rb_loop_prof.h"
 
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -455,6 +456,7 @@ REX_HOOK_RAW(sub_82790138) {
 
 // QueryPerformanceCounter: *(u64*)r3 = mftb; returns 1.
 REX_HOOK_RAW(sub_82792660) {
+  doa4::rb::LoopCallTimer loop_call_timer(0x82792660u, ctx.lr);  // rb_loop_prof.h (0.3.150)
   if (doa4::np::Active() && On(kClock)) {
     uint64_t cb;
     if (doa4::np::det::AudioCallbackNumber(&cb)) {  // the SDK audio worker's callback: time from its callback number

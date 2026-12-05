@@ -57,6 +57,7 @@
 #include "doa4_alpha_select.h"
 #include "doa4_tweaks.h"
 #include "net/np_session.h"
+#include "net/rb_loop_prof.h"
 
 extern "C" {
 REX_EXTERN(__imp__sub_82A3DCB0);
@@ -371,6 +372,7 @@ REX_HOOK_RAW(sub_82A3DCB0) {
 }
 
 REX_HOOK_RAW(sub_824F4E90) {
+  doa4::rb::LoopCallTimer loop_call_timer(0x824F4E90u, ctx.lr);  // rb_loop_prof.h (0.3.150)
   if (g_enabled.load(std::memory_order_relaxed)) {
     const std::optional<as::Size> screen =
         as::OpeningScreen(uint32_t(ctx.lr), int32_t(Get32(base, as::kViewport)), int32_t(Get32(base, as::kViewport + 4)),

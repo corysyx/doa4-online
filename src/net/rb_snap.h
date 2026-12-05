@@ -83,6 +83,8 @@ void SnapRecordInput(const np::FrameInput& input);
 // 3 sub_824F34D8, 4 sub_824F4878 (the game), 5 sub_824F4398 (end of frame and present).
 inline constexpr int kLoopSteps = 6;
 void SnapStepTime(int step, double ms);
+// 0.3.150: a call sub_824F4878 made, to fn, took ms (rb_loop_prof.h); main thread only
+void SnapCallTime(uint32_t fn, double ms);
 
 #endif
 

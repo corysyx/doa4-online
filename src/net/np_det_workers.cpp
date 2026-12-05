@@ -64,6 +64,7 @@
 #include "np_det_lanes.h"
 #include "np_lanes_pure.h"
 #include "np_session.h"
+#include "rb_loop_prof.h"
 #include "np_stage_wait_pure.h"
 
 extern "C" {
@@ -498,6 +499,7 @@ REX_HOOK_RAW(sub_82357438) {
 }
 
 REX_HOOK_RAW(sub_82792140) {
+  doa4::rb::LoopCallTimer loop_call_timer(0x82792140u, ctx.lr);  // rb_loop_prof.h (0.3.150)
   const uint32_t handle = ctx.r3.u32;
   const uint32_t lr = uint32_t(ctx.lr);
   // Mode 4 only: the mid event is marked before the original call (design 5); every other mode keeps today's order below.
@@ -557,6 +559,7 @@ REX_HOOK_RAW(sub_82791190) {
 // five chains (call site 0x824F4AE8) is timed on the main thread, in every mode,
 // so the cost of the ordered modes can be read beside the parallel one.
 REX_HOOK_RAW(sub_827922E0) {
+  doa4::rb::LoopCallTimer loop_call_timer(0x827922E0u, ctx.lr);  // rb_loop_prof.h (0.3.150)
   if (uint32_t(ctx.lr) == 0x824F4AE8u && IsMainThread()) g_stage_window = false;  // issue #10: the window ends at the join
   if (!doa4::np::Active() || uint32_t(ctx.lr) != 0x824F4AE8u) {
     __imp__sub_827922E0(ctx, base);
@@ -578,6 +581,7 @@ REX_HOOK_RAW(sub_827922E0) {
 // list pass (np_det_lanes.cpp VsmAfterReset: the stand-down rule first; the pass once the manager's host object exists). With no session
 // and in every other mode: the original call only.
 REX_HOOK_RAW(sub_82732950) {
+  doa4::rb::LoopCallTimer loop_call_timer(0x82732950u, ctx.lr);  // rb_loop_prof.h (0.3.150)
   const uint32_t manager = ctx.r3.u32;
   const uint32_t lr = uint32_t(ctx.lr);
   __imp__sub_82732950(ctx, base);
@@ -589,6 +593,7 @@ REX_HOOK_RAW(sub_82732950) {
 // Issue #10: a main-thread call between the pool's mid event and the join (824F4974, or 824F4E90's own calls) first waits for
 // the round's stage workers (StageWaitBeforeUpdate). Every other call, and modes 3 and 4: the original only.
 REX_HOOK_RAW(sub_82566920) {
+  doa4::rb::LoopCallTimer loop_call_timer(0x82566920u, ctx.lr);  // rb_loop_prof.h (0.3.150)
   if (g_stage_window) {
     if (IsMainThread()) {
       StageWaitBeforeUpdate(uint32_t(ctx.lr));
