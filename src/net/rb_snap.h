@@ -77,6 +77,12 @@ bool SnapActive();  // DOA4_NP_SNAPTEST, read once (logs the setting)
 // (DOA4_NP_SNAPTEST_REGS=leave: left as they are).
 SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCContext* ctx);
 void SnapRecordInput(const np::FrameInput& input);
+// 0.3.149 (milestone 3, fast replays): the time of each step of the main loop (sub_824F41E0) on the main thread, kept
+// apart for frames of a first pass, of a second pass (the replay) and the rest; the summary gives each step's median and
+// 90th percentile. step: 0 sub_824F4498 (the frame hook and frame timing), 1 sub_824F0F78, 2 sub_824F0B20,
+// 3 sub_824F34D8, 4 sub_824F4878 (the game), 5 sub_824F4398 (end of frame and present).
+inline constexpr int kLoopSteps = 6;
+void SnapStepTime(int step, double ms);
 
 #endif
 

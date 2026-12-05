@@ -2156,7 +2156,43 @@ void Shutdown() {
 
 extern "C" void doa4_fiber_prof_frame(uint8_t* base, uint32_t np_frame, uint32_t fight_state, void* ctx);
 
+// 0.3.149 (rollback milestone 3): the time of each main-loop step in a SnapTest run (rb_snap.h SnapStepTime)
+namespace {
+struct LoopStepTimer {
+  int step;
+  bool on;
+  std::chrono::steady_clock::time_point t0;
+  explicit LoopStepTimer(int st)
+      : step(st), on(doa4::np::Active() && doa4::rb::SnapActive()), t0(on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
+  ~LoopStepTimer() {
+    if (on) doa4::rb::SnapStepTime(step, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  }
+};
+}  // namespace
+
+REX_HOOK_RAW(sub_824F0F78) {
+  LoopStepTimer t(1);
+  __imp__sub_824F0F78(ctx, base);
+}
+REX_HOOK_RAW(sub_824F0B20) {
+  LoopStepTimer t(2);
+  __imp__sub_824F0B20(ctx, base);
+}
+REX_HOOK_RAW(sub_824F34D8) {
+  LoopStepTimer t(3);
+  __imp__sub_824F34D8(ctx, base);
+}
+REX_HOOK_RAW(sub_824F4878) {
+  LoopStepTimer t(4);
+  __imp__sub_824F4878(ctx, base);
+}
+REX_HOOK_RAW(sub_824F4398) {
+  LoopStepTimer t(5);
+  __imp__sub_824F4398(ctx, base);
+}
+
 REX_HOOK_RAW(sub_824F4498) {
+  LoopStepTimer step_timer(0);
   if (doa4::lagtrace::On()) {  // the latency trace (doa4_lagtrace.h): the frame's start
     doa4::lagtrace::OnFrameStart(base[doa4::np::kFightState], doa4::np::Active(),
                                  doa4::np::det::On(doa4::np::det::kAudio));

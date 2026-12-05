@@ -345,7 +345,8 @@ struct Snap {
   bool base_taken = false;
   std::vector<Chunk> base_chunks;
   std::vector<uint8_t> base_buf;
-  uint32_t base_restored = 0, base_missing = 0;  // pages put back from it at loads, and ones it did not hold
+  uint32_t base_restored = 0, base_missing = 0;
+  std::vector<float> step_ms[3][kLoopSteps];  // 0.3.149: [other, first pass, second pass][main loop step]  // pages put back from it at loads, and ones it did not hold
   std::vector<std::pair<uint32_t, uint32_t>> wstacks;  // [low, high) of the 82370638 workers' stacks, at the save
   bool kobj_fix = true;            // DOA4_NP_SNAPTEST_KOBJ=leave: only report the kernel objects, change nothing
   uint32_t diff_at = 1;            // DOA4_NP_SNAPTEST_DIFFAT: the boundary whose differing words are listed (1-based)
@@ -2428,6 +2429,14 @@ void SetSkip(const Snap& s, uint32_t i) {
 }
 }  // namespace
 
+void SnapStepTime(int step, double ms) {
+  if (step < 0 || step >= kLoopSteps) return;
+  Snap& s = G();
+  const int kind = s.phase == 1 ? 1 : s.phase == 2 ? 2 : 0;
+  auto& v = s.step_ms[kind][step];
+  if (v.size() < 200000) v.push_back(float(ms));
+}
+
 SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCContext* ctx) {
   Snap& s = G();
   CensusStep(frame);
@@ -2496,6 +2505,24 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
     s.next_at = frame + s.cfg.every;
     if (s.tests_done == s.cfg.count) {
       Out(fmt::format("done: {} of {} tests passed", s.equal_tests, s.cfg.count));
+      {
+        // 0.3.149: the main loop's steps, by kind of frame
+        static const char* kStep[kLoopSteps] = {"frame hook and timing (824F4498)", "824F0F78", "824F0B20", "824F34D8",
+                                                "the game (824F4878)", "end of frame and present (824F4398)"};
+        static const char* kKind[3] = {"other frames", "first passes", "replays"};
+        for (int k = 0; k < 3; ++k) {
+          std::string line;
+          for (int st = 0; st < kLoopSteps; ++st) {
+            std::vector<float> v = s.step_ms[k][st];
+            if (v.empty()) continue;
+            std::sort(v.begin(), v.end());
+            line += fmt::format("{}{} {:.2f}/{:.2f}", line.empty() ? "" : ", ", kStep[st], v[v.size() / 2],
+                                v[v.size() * 9 / 10]);
+          }
+          if (!line.empty())
+            Out(fmt::format("main loop, {} ({} frames), median/90th ms: {}", kKind[k], s.step_ms[k][4].size(), line));
+        }
+      }
       if (s.base_image) Out(fmt::format("base image: {} pages put back at loads, {} it did not hold", s.base_restored, s.base_missing));
       if (s.xex_all) Out(fmt::format("XEX data: {} committed, writable pages not yet written were saved too at the last save", s.xex_pages));
       Out(fmt::format("page list: kept at {} saves, made at {} ({} with new marked pages, {} with changed heap tables; "

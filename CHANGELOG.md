@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.149 (2026-12-05)
+
+corysyx rollback research build (milestone 3, fast replays: first measurement).
+
+- SnapTest: each step of the main loop (sub_824F41E0: the frame hook 824F4498, 824F0F78, 824F0B20, 824F34D8, the game
+  and its drawing 824F4878, the end of the frame and present 824F4398) is timed on the main thread, apart for first
+  passes, replays and other frames; the summary gives each step's median and 90th percentile. A rollback replays
+  several frames inside one, so this shows where a replayed frame's time goes and what waits for the display.
+- Round 53 (0.3.148): 29 and 30 of 30 rewinds passed, the torn mesh gone; saves ~11.3 ms, loads ~5.5 ms. The one
+  failure: the D3D resource id counter 8357D520 (0x18 against 0x17) and 401E12B0, the id it handed out, from the same
+  GPU-timed branch of the D3D state cache. The runner adds both to `DOA4_NP_SNAPTEST_IGNORE`.
+
 ## 0.3.148 (2026-11-30)
 
 corysyx rollback research build.
