@@ -31,6 +31,7 @@
 
 #include "np_det_internal.h"
 #include "np_session.h"
+#include "rb_loop_prof.h"
 
 namespace doa4::np::det {
 namespace {
@@ -120,10 +121,13 @@ REX_EXTERN(__imp__sub_826868A8);
 REX_EXTERN(__imp__sub_82686B10);
 }
 
-#define NP_TRACE_CALL(fn, kind)          \
-  REX_HOOK_RAW(fn) {                     \
-    TraceRead(kind, uint32_t(ctx.lr));   \
-    __imp__##fn(ctx, base);              \
+// 0.3.150: each also opens the update/draw function's call timer (rb_loop_prof.h): sub_82401CD8 is one of its calls
+#define NP_TRACE_CALL(fn, kind)                                                                        \
+  REX_HOOK_RAW(fn) {                                                                                   \
+    static const uint32_t loop_fn_id = uint32_t(std::strtoul(#fn + 4, nullptr, 16));                   \
+    doa4::rb::LoopCallTimer loop_call_timer(loop_fn_id, ctx.lr);                                        \
+    TraceRead(kind, uint32_t(ctx.lr));                                                                 \
+    __imp__##fn(ctx, base);                                                                            \
   }
 NP_TRACE_CALL(sub_824026E8, kRdCall0)
 NP_TRACE_CALL(sub_82401CD8, kRdCall1)

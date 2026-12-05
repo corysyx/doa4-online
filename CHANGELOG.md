@@ -7,6 +7,8 @@ corysyx rollback research build (milestone 3, fast replays).
 - SnapTest: each call the update/draw function sub_824F4878 makes is timed (rb_loop_prof.cpp: timing hooks on its 51
   unhooked direct callees; the six hooked elsewhere open the same timer), summed per frame and listed in the summary,
   largest first, apart for first passes, replays and other frames, with the function's own time beside them.
+  sub_82401CD8, already hooked by np_det_trace.cpp's NP_TRACE_CALL, opens the timer there (the first 0.3.150 build
+  failed to link with two hooks of it).
 - Round 54 (0.3.149): 30 of 30 rewinds passed in both runs. The main loop: sub_824F4878 (the game's update and the
   building of its draw) takes ~4.5-5.0 ms a frame (90th percentile ~5.5), the same in replays; the present step
   sub_824F4398 takes ~11.5 ms on other frames, which is the wait for the display; 824F0F78, 824F0B20 and 824F34D8

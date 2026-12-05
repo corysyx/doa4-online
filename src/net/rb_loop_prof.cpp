@@ -1,5 +1,6 @@
 // rb_loop_prof.cpp - 0.3.150: timing hooks on the direct callees of sub_824F4878 that nothing else hooks
-// (rb_loop_prof.h). Each runs the original unchanged; the six hooked elsewhere open the same timer in their own hooks.
+// (rb_loop_prof.h). Each runs the original unchanged; the six hooked elsewhere open the same timer in their own hooks,
+// and sub_82401CD8 in np_det_trace.cpp's NP_TRACE_CALL hooks.
 #include <rex/hook.h>
 #include <rex/ppc/context.h>
 
@@ -82,10 +83,6 @@ REX_HOOK_RAW(sub_823FBE18) {
   __imp__sub_823FBE18(ctx, base);
 }
 
-REX_HOOK_RAW(sub_82401CD8) {
-  doa4::rb::LoopCallTimer t(0x82401CD8u, ctx.lr);
-  __imp__sub_82401CD8(ctx, base);
-}
 
 REX_HOOK_RAW(sub_8242A5D8) {
   doa4::rb::LoopCallTimer t(0x8242A5D8u, ctx.lr);
