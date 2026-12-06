@@ -297,6 +297,14 @@ struct Snap {
   std::vector<Chunk> phys_chunks;  // their contents at the save (outside the snapshot proper: reported at a load)
   std::vector<uint8_t> phys_buf;
   bool phys_restore = false;       // DOA4_NP_SNAPTEST_PHYS=restore: they go back with the snapshot too
+  // 0.3.151: DOA4_NP_SNAPTEST_PHYS_MAXRUN=<KB>: a run of written physical pages longer than this is left out of the
+  // copy (and so of the restore). Round 56: without physical memory put back, the second rewind differed from its
+  // first replayed frame (the D3D allocator's words in 400E7xxx) and the game then crashed in the D3D library; the
+  // big runs are the frame's dynamic buffers (8 runs of 600-840 KB in 0xBD000000-0xBFFFFFFF), the small ones
+  // (0xF...) look like the device's own blocks. 0: no limit.
+  uint32_t phys_max_run = 0;
+  uint32_t phys_runs_left = 0;
+  uint64_t phys_bytes_left = 0;
   bool audio_rewind = true;        // the audio lockstep's counters go back (DOA4_NP_SNAPTEST_AUDIO=leave: they don't)
   bool xma_rewind = true;          // the SDK's XMA decoder state goes back (DOA4_NP_SNAPTEST_XMA=leave: it doesn't)
   bool xma_saved = false;
@@ -1516,10 +1524,23 @@ void Save(Snap& s, uint8_t* base, uint32_t frame, uint8_t fight_state) {
   std::memset(s.phys_map, 0, sizeof s.phys_map);
   // 0xA0000000-0xFFFFFFFF: round 19 found the 0xE0000000 heap left out (0.3.122 and before)
   for (uint32_t p = 0xA0000000u >> kPageShift; p < kPages; ++p) s.phys_map[p] = s.seen[p];
+  if (s.phys_max_run) {
+    s.phys_runs_left = 0;
+    s.phys_bytes_left = 0;
+    for (const Range& r : Runs(s.phys_map, kPages)) {
+      if (uint64_t(r.pages) << kPageShift <= s.phys_max_run) continue;
+      ++s.phys_runs_left;
+      s.phys_bytes_left += uint64_t(r.pages) << kPageShift;
+      std::memset(s.phys_map + r.first_page, 0, r.pages);
+    }
+  }
   const size_t phys_bytes = Capture(base, s.phys_map, &s.phys_chunks, &s.phys_buf);
-  Out(fmt::format("physical memory the game's code wrote: {:.1f} MB in {} chunks copied for the load's report{}",
+  Out(fmt::format("physical memory the game's code wrote: {:.1f} MB in {} chunks copied for the load's report{}{}",
                   double(phys_bytes) / (1024.0 * 1024.0), s.phys_chunks.size(),
-                  s.phys_restore ? " (and put back: DOA4_NP_SNAPTEST_PHYS=restore)" : ""));
+                  s.phys_restore ? " (and put back: DOA4_NP_SNAPTEST_PHYS=restore)" : "",
+                  s.phys_max_run ? fmt::format("; {} runs longer than {} KB ({:.1f} MB) left out", s.phys_runs_left,
+                                               s.phys_max_run / 1024, s.phys_bytes_left / 1048576.0)
+                                 : std::string()));
   const double copy_ms = MsSince(t0);
   Lap("physical copy");
   std::string bench;
@@ -2082,6 +2103,8 @@ bool SnapActive() {
     s.kobj_fix = !(kobj && std::string(kobj) == "leave");
     const char* phys = std::getenv("DOA4_NP_SNAPTEST_PHYS");
     s.phys_restore = phys && std::string(phys) == "restore";
+    const char* pmr = std::getenv("DOA4_NP_SNAPTEST_PHYS_MAXRUN");
+    s.phys_max_run = pmr && *pmr ? uint32_t(std::strtoul(pmr, nullptr, 10)) * 1024u : 0;
     const char* hold = std::getenv("DOA4_NP_SNAPTEST_HOLD");
     s.hold = !(hold && std::string(hold) == "off");
     const char* audio = std::getenv("DOA4_NP_SNAPTEST_AUDIO");

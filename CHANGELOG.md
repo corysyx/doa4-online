@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.151 (2026-12-06)
+
+corysyx rollback research build (milestone 3: a lean per-frame save).
+
+- SnapTest: `DOA4_NP_SNAPTEST_PHYS_MAXRUN=<KB>` leaves runs of written physical pages longer than that out of the
+  physical copy and restore, and the save says how many runs and MB it left out.
+- Round 56 (0.3.150, runner only): with physical memory put back, 30 of 30 rewinds passed; without it, the second
+  rewind differed from its first replayed frame (the D3D allocator's words in 400E7xxx) and the game then crashed in
+  the D3D library (8277DD20, from 82541534). So part of physical memory is state; the large runs (8 of 600-840 KB,
+  the frame's dynamic buffers, about 6 of the 7 ms of the physical copy) may not be.
+- Round 55 (0.3.150): sub_824F4878's ~5 ms a frame is mostly the main thread's part of the workers (82792140,
+  ~1.6 ms), 824F10D8 (~1.1 ms) and the stage update (82566920 and 82566B80, ~1.2 ms); calls into the D3D library
+  directly take ~0.2 ms, so leaving drawing out of a replay saves little at that level. A save without the harness
+  hash is ~7 ms, plus ~7 ms of physical copy.
+
 ## 0.3.150 (2026-12-05)
 
 corysyx rollback research build (milestone 3, fast replays).
