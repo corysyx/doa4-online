@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.152 (2026-12-06)
+
+corysyx rollback research build (milestone 3: a lean per-frame save).
+
+- SnapTest save: physical memory is listed from the SDK's heap tables like the rest (asking Windows only about pages
+  they doubt); the heap tables taken for the page list are kept as the save's tables instead of being taken again;
+  the save timing line ends with the save's time without the harness hash.
+- Round 57 (0.3.151): with only physical memory's runs of 128 KB or less put back (1.5 MB in 89 chunks; 17 runs,
+  41.4 MB, of the frame's dynamic buffers left out), 30 of 30 rewinds passed, as with all of it. The physical copy
+  still took ~5.2 ms, most of it asking Windows about each run. The runner now leaves the long runs out by default.
+
 ## 0.3.151 (2026-12-06)
 
 corysyx rollback research build (milestone 3: a lean per-frame save).

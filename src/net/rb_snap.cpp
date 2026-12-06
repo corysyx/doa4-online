@@ -1424,8 +1424,11 @@ void Save(Snap& s, uint8_t* base, uint32_t frame, uint8_t fight_state) {
   // 0.3.135: where a save's time goes (the harness's 57 ms is not what a rollback's save has to cost)
   std::string tm;
   auto lap = std::chrono::steady_clock::now();
+  double lean_ms = 0;  // 0.3.152: the save without what only the harness needs (its hash)
   const auto Lap = [&](const char* what) {
-    tm += fmt::format("{}{} {:.2f}", tm.empty() ? "" : ", ", what, MsSince(lap));
+    const double ms = MsSince(lap);
+    tm += fmt::format("{}{} {:.2f}", tm.empty() ? "" : ", ", what, ms);
+    if (std::strcmp(what, "hash") != 0) lean_ms += ms;
     lap = std::chrono::steady_clock::now();
   };
   HoldOthers(s, "save");
@@ -1520,6 +1523,8 @@ void Save(Snap& s, uint8_t* base, uint32_t frame, uint8_t fight_state) {
     }
   }
   Lap("copy");
+  // 0.3.152: the split of the snapshot's list, before the physical capture uses the same counters
+  const uint32_t list_heap_pages = g_heap_pages, list_asked_pages = g_asked_pages, list_asked_runs = g_asked_runs;
   // physical memory the game's code wrote: not in the snapshot (the GPU reads and writes it), copied to report
   std::memset(s.phys_map, 0, sizeof s.phys_map);
   // 0xA0000000-0xFFFFFFFF: round 19 found the 0xE0000000 heap left out (0.3.122 and before)
@@ -1534,7 +1539,9 @@ void Save(Snap& s, uint8_t* base, uint32_t frame, uint8_t fight_state) {
       std::memset(s.phys_map + r.first_page, 0, r.pages);
     }
   }
-  const size_t phys_bytes = Capture(base, s.phys_map, &s.phys_chunks, &s.phys_buf);
+  // 0.3.152: from the heap tables too (round 57: the physical copy still took ~5 ms for 1.5 MB, asking Windows)
+  const size_t phys_bytes = s.pagelist_cache ? CaptureByHeaps(base, s.phys_map, &s.phys_chunks, &s.phys_buf)
+                                             : Capture(base, s.phys_map, &s.phys_chunks, &s.phys_buf);
   Out(fmt::format("physical memory the game's code wrote: {:.1f} MB in {} chunks copied for the load's report{}{}",
                   double(phys_bytes) / (1024.0 * 1024.0), s.phys_chunks.size(),
                   s.phys_restore ? " (and put back: DOA4_NP_SNAPTEST_PHYS=restore)" : "",
@@ -1614,7 +1621,7 @@ void Save(Snap& s, uint8_t* base, uint32_t frame, uint8_t fight_state) {
     bench = fmt::format("copy {:.2f} then {:.2f}, compare by page {:.2f} ({} pages differ), buffer to buffer {:.2f}, "
                         "list of {} committed runs {:.2f}; page list {} ({} kept, {} made so far; {} pages from the heap tables, {} asked of Windows in {} runs), {}{}",
                         cold, warm, cmp, diff_pages, back, n_chunks, list, list_hit ? "kept" : "made",
-                        s.pagelist_hits, s.pagelist_misses, g_heap_pages, g_asked_pages, g_asked_runs,
+                        s.pagelist_hits, s.pagelist_misses, list_heap_pages, list_asked_pages, list_asked_runs,
                         same ? "the same as a fresh one" : "DIFFERS from a fresh one", first_diff);
     lap = std::chrono::steady_clock::now();
   }
@@ -1684,11 +1691,16 @@ void Save(Snap& s, uint8_t* base, uint32_t frame, uint8_t fight_state) {
                   : gpu_ms < 0     ? std::string("; the GPU was still busy after 100 ms")
                                    : fmt::format("; waited {:.1f} ms for the GPU", gpu_ms)));
   lap = std::chrono::steady_clock::now();
-  SaveHeaps(s);
+  // 0.3.152: the tables taken for the page list are the ones to keep (the other threads are held since)
+  if (s.pagelist_cache && s.pagelist.valid) {
+    s.heaps = s.pagelist.heaps;
+  } else {
+    SaveHeaps(s);
+  }
   Lap("heap page tables");
   ReleaseOthers(s);
   Lap("release the threads");
-  Out("save timing (ms): " + tm);
+  Out(fmt::format("save timing (ms): {}; without the harness hash {:.2f}", tm, lean_ms));
   Out("save bench (ms): " + bench);
   if (s.tests_done + 1 == g_watch_test) WatchArm(1, base);
 }
