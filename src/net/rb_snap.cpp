@@ -340,6 +340,18 @@ struct Snap {
   } pagelist;
   uint32_t pagelist_hits = 0, pagelist_misses = 0, pagelist_bad = 0;
   uint32_t pagelist_new_marks = 0, pagelist_new_heaps = 0;  // why a kept list could not be used
+  // 0.3.153 (milestone 3: a save every frame): a rollback saves at every frame, so a save has to hold only what was
+  // written since the frame before. delta: the pages marked since the last boundary. At each boundary of a first pass
+  // those pages are copied (timed, and counted) as a per-frame save would. At the load, the pages that differ from the
+  // save are checked against the marks (a page changed by something other than the game's code would be missed by a
+  // save of marked pages), and with DOA4_NP_SNAPTEST_DELTA=restore the load copies back only the pages marked since
+  // the save.
+  unsigned char delta[kPages] = {};
+  bool delta_restore = false;
+  std::vector<uint8_t> delta_buf;
+  std::vector<std::pair<uint32_t, float>> delta_test;   // this test's per-frame saves: pages, ms
+  std::vector<float> delta_pages_all, delta_ms_all;     // all tests'
+  uint32_t unmarked_pages = 0, changed_pages = 0, delta_restored_pages = 0, loads = 0;
   // 0.3.146: round 48 found 1 page per run first written during a first pass (0x4021B000, 0x82CE9000), which the
   // snapshot cannot put back. DOA4_NP_SNAPTEST_XEXDATA=all also saves every committed, writable page of the XEX
   // (0x82000000 heap) whether written yet or not; the report of such pages now says what the heap table held at the save.
@@ -482,6 +494,7 @@ void FoldMarks(Snap& s) {
       doa4_wmap[page] = 0;
       s.seen[page] = 1;
       s.test[page] = 1;
+      s.delta[page] = 1;
     }
   }
 }
@@ -1376,6 +1389,7 @@ void CompareHeaps(const Snap& s);
 size_t CaptureByHeaps(uint8_t* base, const unsigned char* map, std::vector<Chunk>* chunks, std::vector<uint8_t>* buf);
 std::string HeapEntryText(uint32_t a);
 bool HeapWritable(uint32_t a);
+uint32_t DeltaSave(Snap& s, uint8_t* base, double* ms);
 std::string SavedEntryText(const Snap& s, uint32_t a);
 extern uint32_t g_heap_pages, g_asked_pages, g_asked_runs;
 
@@ -1820,6 +1834,36 @@ void Load(Snap& s, uint8_t* base) {
       }
     }
   }
+  // 0.3.153: the first pass's per-frame saves, and the pages that differ from the save against the marks
+  FoldMarks(s);  // what the other threads wrote since the boundary (they are held now)
+  {
+    std::string t;
+    for (const auto& d : s.delta_test) t += fmt::format("{}{} pages ({:.1f} MB) {:.2f} ms", t.empty() ? "" : ", ", d.first, d.first * double(kPage) / 1048576.0, d.second);
+    Out("per-frame saves of the pages written since the frame before: " + t);
+    uint32_t changed = 0, unmarked = 0, kept = 0;
+    std::vector<uint32_t> first;
+    for (const Chunk& c : s.chunks) {
+      for (uint32_t o = 0; o < c.len; o += kPage) {
+        const uint32_t a = c.addr + o;
+        if (std::memcmp(base + a + HostOff(a), s.buf.data() + c.off + o, kPage) == 0) continue;
+        ++changed;
+        if (s.test[a >> kPageShift]) continue;
+        if (s.keep_page[a >> kPageShift]) {
+          ++kept;
+          continue;
+        }
+        ++unmarked;
+        if (first.size() < 12) first.push_back(a);
+      }
+    }
+    s.changed_pages += changed;
+    s.unmarked_pages += unmarked;
+    ++s.loads;
+    std::string ft;
+    for (uint32_t a : first) ft += fmt::format(" {:08X}", a);
+    Out(fmt::format("{} pages differ from the save; {} of them not marked as written by the game's code ({} more hold "
+                    "kept ranges){}{}", changed, unmarked, kept, first.empty() ? "" : ":", ft));
+  }
   const auto t0 = std::chrono::steady_clock::now();
   lap = t0;
   const Fence fence_before = ReadFence(s, base);  // the device's counter before the restore (restore mode puts it back)
@@ -1835,7 +1879,24 @@ void Load(Snap& s, uint8_t* base) {
     TakeHeaps(&heaps_now);
     direct = SameHeaps(s.pagelist.heaps, heaps_now);
   }
+  const bool by_marks = direct && s.delta_restore;
   for (const Chunk& c : s.chunks) {
+    if (by_marks) {  // 0.3.153: only the pages marked since the save, in runs
+      uint32_t o = 0;
+      while (o < c.len) {
+        if (!s.test[(c.addr + o) >> kPageShift]) {
+          o += kPage;
+          continue;
+        }
+        uint32_t e = o + kPage;
+        while (e < c.len && s.test[(c.addr + e) >> kPageShift]) e += kPage;
+        std::memcpy(base + c.addr + o, s.buf.data() + c.off + o, e - o);
+        restored += e - o;
+        s.delta_restored_pages += (e - o) >> kPageShift;
+        o = e;
+      }
+      continue;
+    }
     if (direct) {
       std::memcpy(base + c.addr, s.buf.data() + c.off, c.len);
       restored += c.len;
@@ -1849,7 +1910,7 @@ void Load(Snap& s, uint8_t* base) {
     restored += done;
     skipped += c.len - done;
   }
-  Lap(direct ? "copy back (runs as saved)" : "copy back");
+  Lap(by_marks ? "copy back (pages marked since the save)" : direct ? "copy back (runs as saved)" : "copy back");
   // 0.3.147: the pages the first pass wrote first, from the base image (see Snap::base_image)
   if (s.base_image && s.base_taken) {
     uint32_t put = 0, missing = 0;
@@ -2117,6 +2178,8 @@ bool SnapActive() {
     s.phys_restore = phys && std::string(phys) == "restore";
     const char* pmr = std::getenv("DOA4_NP_SNAPTEST_PHYS_MAXRUN");
     s.phys_max_run = pmr && *pmr ? uint32_t(std::strtoul(pmr, nullptr, 10)) * 1024u : 0;
+    const char* dl = std::getenv("DOA4_NP_SNAPTEST_DELTA");
+    s.delta_restore = dl && std::string(dl) == "restore";
     const char* hold = std::getenv("DOA4_NP_SNAPTEST_HOLD");
     s.hold = !(hold && std::string(hold) == "off");
     const char* audio = std::getenv("DOA4_NP_SNAPTEST_AUDIO");
@@ -2272,6 +2335,30 @@ bool HeapWritable(uint32_t a) {
   if (i >= table.size()) return false;
   const rex::memory::PageEntry& e = table[i];
   return (e.state & rex::memory::kMemoryAllocationCommit) && (e.current_protect & rex::memory::kMemoryProtectWrite);
+}
+
+// 0.3.153: what a per-frame save would copy: the pages marked since the last boundary that the snapshot covers (its
+// areas, and the physical pages the save holds), committed and writable. Clears the marks it reads. Returns the pages.
+uint32_t DeltaSave(Snap& s, uint8_t* base, double* ms) {
+  const auto t0 = std::chrono::steady_clock::now();
+  uint32_t n = 0;
+  const uint64_t* words = reinterpret_cast<const uint64_t*>(s.delta);
+  for (uint32_t w = 0; w < kPages / 8; ++w) {
+    if (!words[w]) continue;
+    for (uint32_t k = 0; k < 8; ++k) {
+      const uint32_t page = w * 8 + k;
+      if (!s.delta[page]) continue;
+      s.delta[page] = 0;
+      if (!(SnapPage(page, 0, 0) || (page >= (0xA0000000u >> kPageShift) && s.phys_map[page]))) continue;
+      const uint32_t a = page << kPageShift;
+      if (!HeapWritable(a)) continue;
+      if (s.delta_buf.size() < size_t(n + 1) * kPage) s.delta_buf.resize(std::max<size_t>(size_t(n + 1) * kPage, s.delta_buf.size() * 2));
+      std::memcpy(s.delta_buf.data() + size_t(n) * kPage, base + a + HostOff(a), kPage);
+      ++n;
+    }
+  }
+  *ms = MsSince(t0);
+  return n;
 }
 
 // 0.3.146: what the page table kept at the save says about a page
@@ -2508,12 +2595,21 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
     s.at = frame;
     Save(s, base, frame, fight_state);
     SaveRegs(s, ctx);
+    std::memset(s.delta, 0, sizeof s.delta);
+    s.delta_test.clear();
     s.phase = 1;
     s.i = 1;
     step.record = true;
     return step;
   }
   if (s.phase == 1) {
+    {
+      double dms = 0;
+      const uint32_t dp = DeltaSave(s, base, &dms);
+      s.delta_test.emplace_back(dp, float(dms));
+      s.delta_pages_all.push_back(float(dp));
+      s.delta_ms_all.push_back(float(dms));
+    }
     s.h1.push_back(Hash(s, base));
     if (s.i == (g_watch_all ? s.cfg.frames : 1)) WatchReport(base, fmt::format("first pass, frame {}{}", s.at, g_watch_all ? fmt::format("-{}", s.at + s.cfg.frames - 1) : std::string()).c_str());
     if (s.i == s.diff_at && s.cfg.frames > 1) CaptureTestPages(s, base, &s.b1_chunks, &s.b1_buf, nullptr);
@@ -2610,6 +2706,20 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
       }
       if (s.base_image) Out(fmt::format("base image: {} pages put back at loads, {} it did not hold", s.base_restored, s.base_missing));
       if (s.xex_all) Out(fmt::format("XEX data: {} committed, writable pages not yet written were saved too at the last save", s.xex_pages));
+      if (!s.delta_ms_all.empty()) {
+        std::vector<float> dp = s.delta_pages_all, dm = s.delta_ms_all;
+        std::sort(dp.begin(), dp.end());
+        std::sort(dm.begin(), dm.end());
+        Out(fmt::format("per-frame saves ({} frames): pages median {:.0f} ({:.1f} MB), 90th {:.0f}, most {:.0f}; ms median "
+                        "{:.2f}, 90th {:.2f}, most {:.2f}", dp.size(), dp[dp.size() / 2],
+                        dp[dp.size() / 2] * double(kPage) / 1048576.0, dp[dp.size() * 9 / 10], dp.back(),
+                        dm[dm.size() / 2], dm[dm.size() * 9 / 10], dm.back()));
+        Out(fmt::format("loads ({}): {} pages differed from their save, {} of them not marked as written{}", s.loads,
+                        s.changed_pages, s.unmarked_pages,
+                        s.delta_restore ? fmt::format("; {} pages copied back by their marks (DOA4_NP_SNAPTEST_DELTA=restore)",
+                                                      s.delta_restored_pages)
+                                        : std::string()));
+      }
       Out(fmt::format("page list: kept at {} saves, made at {} ({} with new marked pages, {} with changed heap tables; "
                       "{}), {} differed from a fresh one", s.pagelist_hits, s.pagelist_misses, s.pagelist_new_marks,
                       s.pagelist_new_heaps,

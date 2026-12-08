@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.153 (2026-12-08)
+
+corysyx rollback research build (milestone 3: a save every frame).
+
+- SnapTest: at each frame of a first pass, the pages marked as written since the frame before (in the snapshot's
+  areas, and the physical pages the save holds) are copied as a per-frame save would be; each test lists the pages and
+  time per frame and the summary gives the median, 90th percentile and most.
+- SnapTest load: the pages that differ from the save are checked against the marks; a page that changed without a
+  mark (written by something other than the game's code) would be missed by a save of marked pages, and is listed.
+- `DOA4_NP_SNAPTEST_DELTA=restore`: the load copies back only the pages marked since the save.
+- Round 58 (0.3.152): 30 of 30 rewinds in both runs with physical memory's short runs only (1.8 MB); a save without
+  the harness hash ~7.3 ms (copy 2.0, physical 1.5, page list 1.0-1.3, heap tables 1.1-1.3), a load ~3.6 ms. A
+  rollback of n frames costs n+1 frames and saves, so a save has to come down to 1-2 ms: hence per-frame saves of
+  only what was written.
+
 ## 0.3.152 (2026-12-06)
 
 corysyx rollback research build (milestone 3: a lean per-frame save).
