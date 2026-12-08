@@ -352,6 +352,16 @@ struct Snap {
   std::vector<std::pair<uint32_t, float>> delta_test;   // this test's per-frame saves: pages, ms
   std::vector<float> delta_pages_all, delta_ms_all;     // all tests'
   uint32_t unmarked_pages = 0, changed_pages = 0, delta_restored_pages = 0, loads = 0;
+  // 0.3.154: DOA4_NP_SNAPTEST_CHAIN=<k>: a save at every frame. After the test's full save, each of the first k frames
+  // of the first pass ends with a frame save: the pages marked since the save before go into the snapshot's buffer in
+  // place (a page the snapshot did not hold is added to it), and everything else a save holds (device, clocks, audio,
+  // XMA, kernel objects, stacks, fibers, heap tables, registers) is taken again. The snapshot is then the state
+  // entering frame at+k, and the load at the end of the pass rewinds to there: frames at+k .. at+frames-1 are replayed
+  // and compared. base_i: the frames between the test's first save and the snapshot.
+  uint32_t chain = 0;
+  uint32_t base_i = 0;
+  std::vector<float> frame_save_ms, frame_save_pages;
+  uint32_t frame_save_new_pages = 0;
   // 0.3.146: round 48 found 1 page per run first written during a first pass (0x4021B000, 0x82CE9000), which the
   // snapshot cannot put back. DOA4_NP_SNAPTEST_XEXDATA=all also saves every committed, writable page of the XEX
   // (0x82000000 heap) whether written yet or not; the report of such pages now says what the heap table held at the save.
@@ -2178,6 +2188,9 @@ bool SnapActive() {
     s.phys_restore = phys && std::string(phys) == "restore";
     const char* pmr = std::getenv("DOA4_NP_SNAPTEST_PHYS_MAXRUN");
     s.phys_max_run = pmr && *pmr ? uint32_t(std::strtoul(pmr, nullptr, 10)) * 1024u : 0;
+    const char* ch = std::getenv("DOA4_NP_SNAPTEST_CHAIN");
+    s.chain = ch && *ch ? uint32_t(std::strtoul(ch, nullptr, 10)) : 0;
+    if (s.chain >= s.cfg.frames) s.chain = s.cfg.frames ? s.cfg.frames - 1 : 0;
     const char* dl = std::getenv("DOA4_NP_SNAPTEST_DELTA");
     s.delta_restore = dl && std::string(dl) == "restore";
     const char* hold = std::getenv("DOA4_NP_SNAPTEST_HOLD");
@@ -2548,6 +2561,98 @@ int SkipTail() {
   return tail;
 }
 // Before the replay's frame `i` (1-based) runs.
+// 0.3.154: a frame save (see Snap::chain). The other threads are held as in Save.
+void FrameSave(Snap& s, uint8_t* base, const ::PPCContext* ctx, uint32_t frame) {
+  std::string tm;
+  const auto t0 = std::chrono::steady_clock::now();
+  auto lap = t0;
+  const auto Lap = [&](const char* what) {
+    tm += fmt::format("{}{} {:.2f}", tm.empty() ? "" : ", ", what, MsSince(lap));
+    lap = std::chrono::steady_clock::now();
+  };
+  HoldOthers(s, "frame save");
+  Lap("hold the other threads");
+  FoldMarks(s);  // what the other threads wrote since the boundary
+  uint32_t n = 0, added = 0, phys = 0;
+  const auto Find = [](const std::vector<Chunk>& v, uint32_t a) -> const Chunk* {
+    auto it = std::upper_bound(v.begin(), v.end(), a, [](uint32_t x, const Chunk& c) { return x < c.addr; });
+    if (it == v.begin()) return nullptr;
+    const Chunk& c = *std::prev(it);
+    return a < c.addr + c.len ? &c : nullptr;
+  };
+  if (s.buf.capacity() < s.buf.size() + (8u << 20)) s.buf.reserve(s.buf.size() + (32u << 20));
+  const uint64_t* words = reinterpret_cast<const uint64_t*>(s.delta);
+  for (uint32_t w = 0; w < kPages / 8; ++w) {
+    if (!words[w]) continue;
+    for (uint32_t k = 0; k < 8; ++k) {
+      const uint32_t page = w * 8 + k;
+      if (!s.delta[page]) continue;
+      s.delta[page] = 0;
+      const uint32_t a = page << kPageShift;
+      if (page >= (0xA0000000u >> kPageShift)) {
+        if (!s.phys_map[page]) continue;
+        const Chunk* c = Find(s.phys_chunks, a);
+        if (!c) continue;
+        std::memcpy(s.phys_buf.data() + c->off + (a - c->addr), base + a + HostOff(a), kPage);
+        ++phys;
+        continue;
+      }
+      if (s.saved[page]) {
+        const Chunk* c = Find(s.chunks, a);
+        if (!c) continue;  // marked for the snapshot but not committed at the save
+        std::memcpy(s.buf.data() + c->off + (a - c->addr), base + a + HostOff(a), kPage);
+        ++n;
+        continue;
+      }
+      if (!SnapPage(page, 0, 0) || !HeapWritable(a)) continue;
+      // first written since the save: the snapshot holds it from now on
+      const size_t off = s.buf.size();
+      s.buf.resize(off + kPage);
+      std::memcpy(s.buf.data() + off, base + a + HostOff(a), kPage);
+      auto at = std::upper_bound(s.chunks.begin(), s.chunks.end(), a, [](uint32_t x, const Chunk& c) { return x < c.addr; });
+      s.chunks.insert(at, Chunk{a, kPage, off});
+      s.saved[page] = 1;
+      ++added;
+    }
+  }
+  std::memset(s.test, 0, sizeof s.test);  // the marks since the snapshot start again
+  Lap("pages");
+  if (s.dev) s.dev_save.assign(base + s.dev, base + s.dev_end);
+  s.fence_at_save = ReadFence(s, base).issued;
+  np::det::SaveClocks();
+  np::det::SaveAudio();
+  Lap("device, clocks, audio");
+  s.xma_saved = s.xma_rewind && SaveXma(base);
+  Lap("XMA");
+  s.kobj_save = KernelObjects();
+  Lap("kernel objects");
+  SaveStacks(s, base);
+  s.wstacks.clear();
+  for (const auto& st : s.stacks) {
+    if (st.start == 0x82370638) s.wstacks.emplace_back(st.low, st.high);
+  }
+  Lap("thread stacks");
+  SaveFiberStacks(s, base);
+  Lap("fiber stacks");
+  s.fib_save = Fibers();
+  if (s.fibers_fix) {
+    uint32_t fo[4] = {};
+    doa4_fibers_save(fo);
+  }
+  Lap("host fibers");
+  SaveHeaps(s);
+  Lap("heap page tables");
+  SaveRegs(s, ctx);
+  ReleaseOthers(s);
+  Lap("registers, release the threads");
+  const double total = MsSince(t0);
+  s.frame_save_ms.push_back(float(total));
+  s.frame_save_pages.push_back(float(n + added + phys));
+  s.frame_save_new_pages += added;
+  Out(fmt::format("frame save entering frame {}: {} pages ({:.1f} MB; {} new to the snapshot, {} physical), {:.2f} ms: {}",
+                  frame, n + added + phys, (n + added + phys) * double(kPage) / 1048576.0, added, phys, total, tm));
+}
+
 void SetSkip(const Snap& s, uint32_t i) {
   const int tail = SkipTail();
   const bool on = tail >= 0 && int(i) <= int(s.cfg.frames) - tail;
@@ -2597,13 +2702,14 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
     SaveRegs(s, ctx);
     std::memset(s.delta, 0, sizeof s.delta);
     s.delta_test.clear();
+    s.base_i = 0;
     s.phase = 1;
     s.i = 1;
     step.record = true;
     return step;
   }
   if (s.phase == 1) {
-    {
+    if (!(s.chain && s.i <= s.chain)) {
       double dms = 0;
       const uint32_t dp = DeltaSave(s, base, &dms);
       s.delta_test.emplace_back(dp, float(dms));
@@ -2613,6 +2719,10 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
     s.h1.push_back(Hash(s, base));
     if (s.i == (g_watch_all ? s.cfg.frames : 1)) WatchReport(base, fmt::format("first pass, frame {}{}", s.at, g_watch_all ? fmt::format("-{}", s.at + s.cfg.frames - 1) : std::string()).c_str());
     if (s.i == s.diff_at && s.cfg.frames > 1) CaptureTestPages(s, base, &s.b1_chunks, &s.b1_buf, nullptr);
+    if (s.chain && s.i <= s.chain && s.i < s.cfg.frames) {
+      FrameSave(s, base, ctx, s.at + s.i);
+      s.base_i = s.i;
+    }
     if (s.i < s.cfg.frames) {
       ++s.i;
       step.record = true;
@@ -2622,21 +2732,27 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
     EndFirstPass(s, base);
     Load(s, base);
     LoadRegs(s, ctx);
-    s.h2.assign(1, Hash(s, base));
-    if (!s.h1.empty() && s.h2[0] != s.h1[0]) {
-      Differences(s, base, s.chunks, s.buf, fmt::format("test {}, right after the load (frame {})", s.tests_done + 1, s.at));
+    // 0.3.154: the snapshot is the state entering frame at+base_i; the boundaries before it have no replay
+    s.h2.assign(s.h1.begin(), s.h1.begin() + std::min<size_t>(s.base_i, s.h1.size()));
+    s.h2.push_back(Hash(s, base));
+    if (s.h1.size() > s.base_i && s.h2[s.base_i] != s.h1[s.base_i]) {
+      Differences(s, base, s.chunks, s.buf, fmt::format("test {}, right after the load (frame {})", s.tests_done + 1, s.at + s.base_i));
+    }
+    if (s.base_i) {
+      Out(fmt::format("the load went back to frame {} ({} frame saves after the test's save at {}); frames {}-{} are "
+                      "replayed", s.at + s.base_i, s.base_i, s.at, s.at + s.base_i, s.at + s.cfg.frames - 1));
     }
     s.phase = 2;
-    s.i = 1;
-    SetSkip(s, 1);
+    s.i = s.base_i + 1;
+    SetSkip(s, s.i);
     if (SkipTail() >= 0) {
       Out(fmt::format("replay leaves the 82370638 job's items out on frames 1-{} of {}",
                       std::max(0, int(s.cfg.frames) - SkipTail()), s.cfg.frames));
     }
     step.rewind = true;
-    step.frame = s.at;
+    step.frame = s.at + s.base_i;
     step.replay = true;
-    step.input = &s.inputs[0];
+    step.input = &s.inputs[s.base_i];
     return step;
   }
   if (s.phase == 2) {
@@ -2706,6 +2822,15 @@ SnapStep SnapBoundary(uint32_t frame, uint8_t* base, uint8_t fight_state, ::PPCC
       }
       if (s.base_image) Out(fmt::format("base image: {} pages put back at loads, {} it did not hold", s.base_restored, s.base_missing));
       if (s.xex_all) Out(fmt::format("XEX data: {} committed, writable pages not yet written were saved too at the last save", s.xex_pages));
+      if (!s.frame_save_ms.empty()) {
+        std::vector<float> fm = s.frame_save_ms, fp = s.frame_save_pages;
+        std::sort(fm.begin(), fm.end());
+        std::sort(fp.begin(), fp.end());
+        Out(fmt::format("frame saves ({}; DOA4_NP_SNAPTEST_CHAIN={}, each load went back {} frames): ms median {:.2f}, "
+                        "90th {:.2f}, most {:.2f}; pages median {:.0f}, most {:.0f}; {} pages new to their snapshot",
+                        fm.size(), s.chain, s.cfg.frames - s.chain, fm[fm.size() / 2], fm[fm.size() * 9 / 10], fm.back(),
+                        fp[fp.size() / 2], fp.back(), s.frame_save_new_pages));
+      }
       if (!s.delta_ms_all.empty()) {
         std::vector<float> dp = s.delta_pages_all, dm = s.delta_ms_all;
         std::sort(dp.begin(), dp.end());

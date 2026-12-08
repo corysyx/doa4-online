@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.154 (2026-12-08)
+
+corysyx rollback research build (milestone 3: a save every frame).
+
+- SnapTest: `DOA4_NP_SNAPTEST_CHAIN=<k>`: after a test's full save, each of the first k frames of the first pass ends
+  with a frame save. The pages marked since the save before are copied into the snapshot in place (a page it did not
+  hold is added), and the rest of what a save holds (device, clocks, audio, XMA, kernel objects, thread and fiber
+  stacks, host fibers, heap tables, registers) is taken again. The load at the end of the pass then goes back to
+  frame at+k, and frames at+k .. at+frames-1 are replayed and compared. Each frame save logs its pages and the time
+  of each step; the summary gives the median, 90th percentile and most. One snapshot is kept (the newest); keeping
+  several to go back further is the next step.
+- Round 59 (0.3.153): copying the pages written in a frame took 0.22 ms (median; ~490 pages, 1.9 MB); over 60 loads
+  none of ~21,000 changed pages lacked a mark; a load that copies back only marked pages passed 30 of 30 at ~2.3 ms.
+
 ## 0.3.153 (2026-12-08)
 
 corysyx rollback research build (milestone 3: a save every frame).
